@@ -85,6 +85,8 @@ logging.getLogger('werkzeug').disabled = True
 #log.disabled = True
 
 app = Flask(__name__)
+# 错误信息以 JSON 返回时保持中文原文，不转成 \uXXXX 转义（前端可直接展示）
+app.json.ensure_ascii = False
 
 # Define constants
 # Get the home directory of the current user
@@ -116,8 +118,29 @@ captured_output = None
 GITHUB_REPO = 'skago/geoport-cn'
 CURRENT_VERSION_FILE = 'CURRENT_VERSION'
 BROADCAST_FILE = 'BROADCAST'
-APP_VERSION_NUMBER = "5.0.3-cn.3"
+# 版本号规则见仓库根目录 VERSIONING.md：
+#   <上游版本>-cn.<大功能>.<小功能>.<修复>
+APP_VERSION_NUMBER = "5.0.3-cn.1.0.0"
 APP_VERSION_TYPE = "cn"
+# 上游基线版本（首个 "-" 之前），用于界面标注「基于上游 X.Y.Z」
+APP_UPSTREAM_VERSION = APP_VERSION_NUMBER.split('-')[0]
+
+
+def _version_key(v):
+    """把版本号解析成可比较的键，兼容旧格式并支持数值比较。
+
+    新格式：5.0.3-cn.1.2.0  → base=(5,0,3), scheme=1, fork=(1,2,0)
+    旧格式：5.0.3-cn.3       → base=(5,0,3), scheme=0, fork=(3,)
+    同一上游基线下，新规则（三段）视为比旧规则（单段）更新，用于平滑迁移；
+    其余按数字逐段比较，避免 "cn.10" < "cn.9" 这类字符串比较错误。
+    """
+    s = str(v or '').strip().lstrip('vV')
+    base, _, tail = s.partition('-')
+    base_nums = tuple(int(x) for x in re.findall(r'\d+', base)) or (0,)
+    nums = [int(p) for p in tail.split('.') if p.isdigit()]
+    scheme = 1 if len(nums) >= 3 else 0
+    return (base_nums, scheme, tuple(nums) or (0,))
+
 terminate_tunnel_thread = False
 terminate_location_thread = False
 location_threads = []
@@ -726,6 +749,24 @@ async def _session_clear_location():
         await _close_sim_session()
 
 
+# 隧道断开（手机锁屏/切换网络）时底层抛出的错误里常带这些词。
+_TUNNEL_DEAD_MARKERS = ("reset", "closed", "tunnel", "unreachable",
+                        "no route", "broken pipe", "timeout")
+_DISCONNECTED_HINT = ("模拟失败：与手机的连接已断开"
+                      "（手机锁屏或切换了网络）。"
+                      "请重新点「连接设备」后再试")
+
+
+def _is_tunnel_dead(msg):
+    low = str(msg).lower()
+    return any(k in low for k in _TUNNEL_DEAD_MARKERS)
+
+
+def _looks_disconnected(exc):
+    """超时或带断连关键词，都按「连接已断开/不可达」处理。"""
+    return isinstance(exc, TimeoutError) or _is_tunnel_dead(str(exc))
+
+
 #========= 智能搜索（高德 POI 优先，Nominatim 回落） ========
 
 AMAP_PLACE_TEXT_URL = "https://restapi.amap.com/v3/place/text"
@@ -1116,16 +1157,25 @@ def connect_device():
 
     if udid in rsd_data_map:
         if connection_type in rsd_data_map[udid]:
-            logger.info(f"Connect_Device Map - Looking for {udid} in {connection_type}")
-            rsd_data = rsd_data_map[udid][connection_type]
+            cached = rsd_data_map[udid][connection_type]
+            # 用户态隧道（iOS 17.4+）是"进程内、一次性"的：手机锁屏/切换网络后
+            # 传输层会自行关闭（userspace tunnel transport closed），旧条目只是
+            # 标记而非可重连的 host/port。若直接复用，就会假报"连接成功"，随后
+            # 模拟定位因 dial plane 已关而报"与手机的连接已断开"。因此这里必须
+            # 跳过复用，回落到 connect_usb/connect_wifi 重新建隧道。
+            if cached.get('host') == 'userspace-tunnel':
+                logger.info("userspace tunnel is in-process & disposable; "
+                            "re-establishing instead of reusing stale entry")
+            else:
+                logger.info(f"Connect_Device Map - Looking for {udid} in {connection_type}")
+                rsd_data = cached
+                rsd_host = rsd_data['host']
+                rsd_port = rsd_data['port']
 
-            rsd_host = rsd_data['host']
-            rsd_port = rsd_data['port']
-
-            logger.info(f"RSD in udid mapping is: {rsd_data}")
-            logger.info("RSD already created. Reusing connection")
-            logger.info(f"RSD Data: {rsd_data}")
-            return jsonify({'rsd_data': rsd_data})
+                logger.info(f"RSD in udid mapping is: {rsd_data}")
+                logger.info("RSD already created. Reusing connection")
+                logger.info(f"RSD Data: {rsd_data}")
+                return jsonify({'rsd_data': rsd_data})
 
         # If no matching entry found for the udid and desired connection type
         logger.info(f"No matching RSD entry found for udid: {udid} and connection type: {connection_type}")
@@ -1577,15 +1627,28 @@ def set_location():
                 except Exception as exc:
                     msg = str(exc)
                     logger.error(f"set_location failed: {msg}")
-                    low = msg.lower()
-                    if any(k in low for k in ("reset", "closed", "tunnel",
-                                              "unreachable", "no route",
-                                              "broken pipe")):
-                        hint = ("模拟失败：与手机的连接已断开"
-                                "（手机锁屏或切换了网络）。"
-                                "请重新点「连接设备」后再试")
-                    else:
-                        hint = f"模拟失败：{msg}"
+                    dead = _looks_disconnected(exc)
+                    # 隧道已死（锁屏/切网）：先自动重建一次再重试，用户无需手动
+                    # 点「连接设备」；重建仍失败才回到明确的重连提示。
+                    if dead and udid:
+                        try:
+                            logger.warning("userspace tunnel is dead; "
+                                           "auto-reconnecting once before retry")
+                            _run_session(_open_tunnel_session(udid), timeout=60)
+                            _run_session(_session_set_location(
+                                float(latitude), float(longitude)), timeout=45)
+                            record_location_history(
+                                float(latitude), float(longitude))
+                            return '模拟定位成功，手机定位已更新'
+                        except Exception as exc2:
+                            logger.error(
+                                f"set_location auto-reconnect failed: {exc2}")
+                            hint = (_DISCONNECTED_HINT
+                                    if _looks_disconnected(exc2)
+                                    else f"模拟失败：{exc2}")
+                            return jsonify({'error': hint}), 502
+                    hint = (_DISCONNECTED_HINT if dead
+                            else f"模拟失败：{msg}")
                     return jsonify({'error': hint}), 502
                 record_location_history(float(latitude), float(longitude))
                 return '模拟定位成功，手机定位已更新'
@@ -1922,13 +1985,13 @@ def index():
     logger.info(f"GitHub Version = {github_version}")
 
     #list_devices()
-    # Compare with the locally hardcoded version
-    # 统一去掉 v 前缀再比较，避免 "v5.0.3" > "5.0.3" 的假性更新提示
-    norm = lambda v: str(v).lstrip('vV') or '0'
-    if github_version and norm(github_version) > norm(APP_VERSION_NUMBER):
+    # 版本比较按 VERSIONING.md 的规则解析成数字段
+    local_key = _version_key(APP_VERSION_NUMBER)
+    github_key = _version_key(github_version) if github_version else None
+    if github_key and github_key > local_key:
         version_message = f"🔄 发现新版本 {github_version}（当前 {APP_VERSION_NUMBER}），到 GitHub Releases 下载更新"
 
-    elif github_version and norm(github_version) < norm(APP_VERSION_NUMBER):
+    elif github_key and github_key < local_key:
         version_message = f"🧪 当前为预览版本 {APP_VERSION_NUMBER}（线上 {github_version}）"
 
     else:
@@ -1936,6 +1999,8 @@ def index():
 
     return render_template('map.html', version_message=version_message,
                            user_locale=user_locale, app_version_num=APP_VERSION_NUMBER,
+                           app_version=APP_VERSION_NUMBER,
+                           app_upstream_version=APP_UPSTREAM_VERSION,
                            app_version_type=APP_VERSION_TYPE, error_message=error_message, current_platform=platform,
                            sudo_message=sudo_message)
 

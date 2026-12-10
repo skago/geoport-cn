@@ -2951,7 +2951,16 @@ function setLocationArrows() {
         })
             .then(async response => {
                 const text = await response.text();
-                displayToast(text);
+                // 后端错误以 JSON 返回（{"error": "..."}），直接展示会带 \uXXXX
+                // 转义；解析出 error 字段再展示，保证提示是可直接阅读的中文。
+                let msg = text;
+                try {
+                    const data = JSON.parse(text);
+                    if (data && typeof data.error === 'string') {
+                        msg = data.error;
+                    }
+                } catch (e) { /* 非 JSON，原样展示 */ }
+                displayToast(msg);
                 console.log('set_location response:', text);
                 var btn = document.getElementById('set-location');
                 if (response.ok) {
@@ -3548,7 +3557,7 @@ function continueAfterDeveloperModeRequired() {
     </div>
 </div>
     <hr>
-GeoPort CN {{ app_version_num }} · GPL-3.0 开源 ·
+GeoPort CN {{ app_version_num }}（基于上游 {{ app_upstream_version }}）· GPL-3.0 开源 ·
 <a href="https://github.com/skago/geoport-cn/blob/main/FAQ.md" target="_blank" rel="noopener">使用帮助</a>
 
 

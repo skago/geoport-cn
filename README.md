@@ -96,6 +96,16 @@ cd geoport-cn
 
 数据文件：历史/收藏在 `~/GeoPort/saved_locations.json`；服务日志在 `~/GeoPort/logs/geoport-cn.log`。
 
+## 🏷️ 版本号
+
+格式：`<上游版本>-cn.<大功能>.<小功能>.<修复>`，例如 `5.0.3-cn.1.0.0`。
+
+- `5.0.3`：本 fork 基于的上游 GeoPort 版本
+- `cn`：本中文 fork
+- `1.0.0`：本 fork 的 **大功能 / 小功能 / 修复** 序号
+
+界面页脚与 `CURRENT_VERSION` 都显示完整版本号；完整递增规则见 [VERSIONING.md](VERSIONING.md)。
+
 ## 🔐 隐私说明
 
 - **所有位置数据只存在你自己的电脑上**（`~/GeoPort/`），无遥测、无账号、无上传

@@ -8,6 +8,18 @@ echo "=========================================="
 echo "  GeoPort CN 自包含版构建"
 echo "=========================================="
 
+# PyInstaller 默认把分析缓存写到 ~/Library/Application Support/pyinstaller，
+# 在沙箱/只读 HOME 下会被拒。改写到项目内，保证构建可复现。
+export PYINSTALLER_CONFIG_DIR="${PYINSTALLER_CONFIG_DIR:-$PWD/.pyinstaller-cache}"
+
+# macOS：PyInstaller 需调用 install_name_tool。若 xcode-select 指向尚未接受
+# 许可协议的完整 Xcode（报 "You have not agreed to the Xcode license agreements"），
+# 构建会失败。命令行工具（CLT）自带同样的工具且不受该限制，优先使用它。
+if [ "$(uname)" = "Darwin" ] && [ -z "${DEVELOPER_DIR:-}" ] \
+   && [ -x /Library/Developer/CommandLineTools/usr/bin/install_name_tool ]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+fi
+
 # 1) 依赖检查（构建机需要源码环境；产物不需要）
 if [ ! -x ".venv/bin/python" ]; then
     echo "→ 构建机首次准备：创建 venv 并安装依赖..."
@@ -21,12 +33,18 @@ fi
 # 2) PyInstaller 打包服务二进制
 echo "→ PyInstaller 打包（约 1-2 分钟）..."
 rm -rf build dist geoport-cn.spec
-./.venv/bin/pyinstaller --onefile --name geoport-cn \
+PYI_LOG="$PWD/build-pyinstaller.log"
+if ! ./.venv/bin/pyinstaller --onefile --name geoport-cn \
     --collect-all pymobiledevice3 \
     --collect-all apple_compress --collect-all pyimg4 --collect-all ipsw_parser \
     --collect-all pytun_pmd3 --collect-all pmd_pytcp --collect-all pmd_net_addr \
     --add-data "src/templates:templates" \
-    src/main.py 2>&1 | tail -1
+    src/main.py > "$PYI_LOG" 2>&1; then
+    echo "✗ PyInstaller 打包失败，日志末尾："
+    tail -n 30 "$PYI_LOG"
+    exit 1
+fi
+tail -n 1 "$PYI_LOG"
 
 # 3) 组装 app：AppleScript 启动器壳 + 二进制 + 图标
 echo "→ 组装 GeoPort CN.app ..."
