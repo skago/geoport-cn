@@ -120,7 +120,7 @@ CURRENT_VERSION_FILE = 'CURRENT_VERSION'
 BROADCAST_FILE = 'BROADCAST'
 # 版本号规则见仓库根目录 VERSIONING.md：
 #   <上游版本>-cn.<大功能>.<小功能>.<修复>
-APP_VERSION_NUMBER = "5.0.3-cn.1.0.0"
+APP_VERSION_NUMBER = "5.0.3-cn.1.0.1"
 APP_VERSION_TYPE = "cn"
 # 上游基线版本（首个 "-" 之前），用于界面标注「基于上游 X.Y.Z」
 APP_UPSTREAM_VERSION = APP_VERSION_NUMBER.split('-')[0]
@@ -156,16 +156,8 @@ platform = {
     'darwin': 'MacOS',
 }.get(current_platform, 'Unknown')
 
-# Check if running as sudo
-if current_platform == "darwin":
-    if os.geteuid() != 0:
-        logger.error("*********************** WARNING ***********************")
-        logger.error("Not running as Sudo, this probably isn't going to work")
-        logger.error("*********************** WARNING ***********************")
-        sudo_message = "Not running as Sudo, this probably isn't going to work"
-    else:
-        logger.info("Running as Sudo")
-        sudo_message = ""
+# macOS 走的是免 root 的用户态隧道（UserspaceRsdTunnel，iOS 17.4+），不需要
+# sudo。内核 utun 时代遗留的 "Not running as Sudo" 警告是误导信息，已移除。
 
 
 
@@ -1770,6 +1762,41 @@ async def get_network_devices():
     async for ip, lockdown in get_mobdev2_lockdowns():
         print(ip, lockdown.short_info)
 
+
+# usbmuxd 有时不列举 Wi-Fi 设备（睡眠/切网后尤其常见），界面上会误报
+# 「找不到设备」。用 Bonjour(mobdev2) 兜底发现，并缓存 30 秒，避免
+# 没设备时每 8 秒轮询都卡在 Bonjour 超时上。
+_bonjour_devices_cache = {"at": 0.0, "devices": {}}
+
+
+async def _bonjour_wifi_devices():
+    now = time.time()
+    if now - _bonjour_devices_cache["at"] < 30:
+        return _bonjour_devices_cache["devices"]
+    found = {}
+    try:
+        async for _ip, mobile_lockdown in get_mobdev2_lockdowns(timeout=6):
+            try:
+                info = dict(mobile_lockdown.short_info)
+                udid = info.get('UniqueDeviceID')
+                if udid:
+                    # mobdev2 的 Identifier 是 IP；前端要的 udid 必须是 UDID
+                    info['Identifier'] = udid
+                    info['ConnectionType'] = 'Network'
+                    info['wifiState'] = True
+                    info['userLocale'] = get_user_country()
+                    found.setdefault(udid, {}).setdefault('Wifi', []).append(info)
+            finally:
+                try:
+                    await mobile_lockdown.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        logger.warning(f"bonjour fallback discovery failed: {exc}")
+    _bonjour_devices_cache.update(at=now, devices=found)
+    return found
+
+
 @app.route('/list_devices')
 def py_list_devices():
     try:
@@ -1822,16 +1849,18 @@ def py_list_devices():
                 connected_devices.setdefault(
                     udid, {}).setdefault(connection_type, []).append(info)
 
+            # usbmux 没列出任何 Network 设备时，用 Bonjour 兜底找 Wi-Fi 设备
+            if not any(str(getattr(d, 'connection_type', '')).lower() == 'network'
+                       for d in all_devices):
+                for udid, conns in (await _bonjour_wifi_devices()).items():
+                    for ctype, infos in conns.items():
+                        connected_devices.setdefault(udid, {}).setdefault(
+                            ctype, []).extend(infos)
+
         asyncio.run(_collect(connected_devices))
 
         logger.info(f"\n\nConnected Devices: {connected_devices}\n")
 
-        # Check if running as sudo
-        if current_platform == "darwin":
-            if os.geteuid() != 0:
-                logger.error("*********************** WARNING ***********************")
-                logger.error("Not running as Sudo, this probably isn't going to work")
-                logger.error("*********************** WARNING ***********************")
         return jsonify(connected_devices)
 
     except ConnectionAbortedError as e:
