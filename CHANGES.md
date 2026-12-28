@@ -12,12 +12,14 @@
 
 | 版本 | 类型 | 摘要 |
 |---|---|---|
+| `5.0.3-cn.1.0.2` | `[修复/优化]` | 前端地图库改为本地打包（不再依赖 jsDelivr CDN），修复 CDN 被墙时地图/界面全不可用 |
 | `5.0.3-cn.1.0.1` | `[修复/优化]` | 去掉误导性的「Not running as Sudo」提示；Wi-Fi 设备 usbmux 漏列时用 Bonjour 兜底发现 |
 | `5.0.3-cn.1.0.0` | `[基线]` | 启用新版本规则；含现有全部大功能（地图源选择、坐标纠偏、百度地图、历史/收藏、免 root 用户态隧道）及下列修复 |
 | `5.0.3-cn.3` | `[迁移前]` | 旧规则最后一版（单段递增） |
 
 ## 近期修复（2026-12）
 
+- **地图加载失败（CDN 被墙）**：Leaflet/Bootstrap/proj4 等前端库原本全部从 jsDelivr 加载，jsDelivr 返回 Cloudflare 403 后 `L` 未定义，地图无法初始化。现全部库（JS/CSS/字体/图标）随应用本地打包到 `src/static/vendor/`，页面不再依赖任何外部 CDN。
 - **去掉误导性的 sudo 提示**：macOS 已走免 root 用户态隧道，启动/刷新设备时不再弹「Not running as Sudo」。
 - **找不到设备（Wi-Fi）**：usbmuxd 有时不列举 Wi-Fi 设备，`/list_devices` 现用 Bonjour（mobdev2）兜底发现并缓存 30 秒。
 - **免 root 用户态隧道重连**：`/connect_device` 不再复用进程内已关闭的用户态隧道条目，改为强制重建；`/set_location` 检测到连接断开时自动重建一次并重试，避免「与手机的连接已断开」死循环。

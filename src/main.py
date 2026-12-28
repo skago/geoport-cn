@@ -120,7 +120,7 @@ CURRENT_VERSION_FILE = 'CURRENT_VERSION'
 BROADCAST_FILE = 'BROADCAST'
 # 版本号规则见仓库根目录 VERSIONING.md：
 #   <上游版本>-cn.<大功能>.<小功能>.<修复>
-APP_VERSION_NUMBER = "5.0.3-cn.1.0.1"
+APP_VERSION_NUMBER = "5.0.3-cn.1.0.2"
 APP_VERSION_TYPE = "cn"
 # 上游基线版本（首个 "-" 之前），用于界面标注「基于上游 X.Y.Z」
 APP_UPSTREAM_VERSION = APP_VERSION_NUMBER.split('-')[0]

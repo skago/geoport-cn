@@ -39,6 +39,7 @@ if ! ./.venv/bin/pyinstaller --onefile --name geoport-cn \
     --collect-all apple_compress --collect-all pyimg4 --collect-all ipsw_parser \
     --collect-all pytun_pmd3 --collect-all pmd_pytcp --collect-all pmd_net_addr \
     --add-data "src/templates:templates" \
+    --add-data "src/static:static" \
     src/main.py > "$PYI_LOG" 2>&1; then
     echo "✗ PyInstaller 打包失败，日志末尾："
     tail -n 30 "$PYI_LOG"
